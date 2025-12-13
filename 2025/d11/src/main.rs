@@ -31,7 +31,7 @@ impl Display for Name {
 
 struct Graph {
     size: usize,
-    m: Vec<bool>,
+    m: Vec<u8>,
 }
 
 impl Graph {
@@ -39,7 +39,7 @@ impl Graph {
         // create an empty connection matrix
         Self {
             size,
-            m: vec![false; size * size],
+            m: vec![0; size * size],
         }
     }
 
@@ -47,8 +47,8 @@ impl Graph {
     fn show(&self) {
         for chunk in self.m.chunks(self.size) {
             let mut w = String::new();
-            for b in chunk {
-                w.push_str(if *b { "1 " } else { "0 " });
+            for q in chunk {
+                w.push_str(&format!("{q:02}"));
             }
             eprintln!("{w}");
         }
@@ -59,36 +59,49 @@ impl Graph {
         (0..self.size).collect()
     }
 
-    // set matrix value at given coordinates
-    fn set(&mut self, x: usize, y: usize, b: bool) {
-        self.m[x + y * self.size] = b;
+    // set value to matrix at given coordinates
+    fn set(&mut self, x: usize, y: usize, q: u8) {
+        self.m[x + y * self.size] = q;
     }
 
-    fn get(&self, x: usize, y: usize) -> bool {
+    // add value to matrix at given coordinates
+    fn add(&mut self, x: usize, y: usize, dq: i8) {
+        self.m[x + y * self.size].checked_add_signed(dq).unwrap();
+    }
+
+    fn get(&self, x: usize, y: usize) -> u8 {
         self.m[x + y * self.size]
     }
 
-    // connect node i to node j
-    fn connect(&mut self, i: usize, j: usize) {
-        self.set(i, j, true);
+    // connect n-times node i to node j
+    fn connect(&mut self, i: usize, j: usize, n: u8) {
+        self.add(i, j, n as i8);
     }
 
-    // disconnect node i to node j
-    fn disconnect(&mut self, i: usize, j: usize) {
-        self.set(i, j, false);
+    // disconnect node i to node j, return number of connections
+    fn disconnect(&mut self, i: usize, j: usize) -> u8 {
+        let n = self.get(i, j);
+        self.set(i, j, 0);
+        n
     }
 
     // return nodes which are connected from k
-    fn connected_from(&self, k: usize) -> Vec<usize> {
+    fn connected_from(&self, k: usize) -> Vec<(usize, u8)> {
         (0..self.size)
-            .filter_map(|j| if self.get(k, j) { Some(j) } else { None })
+            .filter_map(|j| {
+                let q = self.get(k, j);
+                if q > 0 { Some((j, q)) } else { None }
+            })
             .collect()
     }
 
     // return nodes which are connected to k
-    fn connected_to(&self, k: usize) -> Vec<usize> {
+    fn connected_to(&self, k: usize) -> Vec<(usize, u8)> {
         (0..self.size)
-            .filter_map(|i| if self.get(i, k) { Some(i) } else { None })
+            .filter_map(|i| {
+                let q = self.get(i, k);
+                if q > 0 { Some((i, q)) } else { None }
+            })
             .collect()
     }
 
@@ -101,16 +114,16 @@ impl Graph {
         // list of nodes connecting from b
         // disconnect all of them from b
         // and connect all of them from a
-        for k in &self.connected_from(b) {
-            self.disconnect(b, *k);
-            self.connect(a, *k);
+        for (k, _) in &self.connected_from(b) {
+            let n = self.disconnect(b, *k);
+            self.connect(a, *k, n);
         }
         // disconnect nodes connected to b and connect them to a
-        for k in &self.connected_to(b) {
+        for (k, _) in &self.connected_to(b) {
             // do not disconnect A itself
             if *k != a {
-                self.disconnect(*k, b);
-                self.connect(*k, a);
+                let n = self.disconnect(*k, b);
+                self.connect(*k, a, n);
             }
         }
     }
