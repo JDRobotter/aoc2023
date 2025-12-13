@@ -1,10 +1,14 @@
-use std::{collections::HashMap, io::Read};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Display,
+    io::Read,
+};
 
 fn main() -> Result<(), std::io::Error> {
     let mut input = "".into();
     std::fs::File::open("input")?.read_to_string(&mut input)?;
     dbg!(puzzle1(&input));
-    //dbg!(puzzle2(&input));
+    dbg!(puzzle2(&input));
     Ok(())
 }
 
@@ -15,6 +19,13 @@ impl From<&str> for Name {
     fn from(s: &str) -> Self {
         // cannot fail
         Name(s.as_bytes().try_into().unwrap())
+    }
+}
+
+impl Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(unsafe { std::str::from_utf8_unchecked(&self.0) })?;
+        Ok(())
     }
 }
 
@@ -52,12 +63,44 @@ impl Factory {
         Self { devices }
     }
 
+    /// A lot of nodes are "direct"
+    /// which they goes only to one node and can be removed
+    ///          E\
+    /// * => B --> C => D
+    /// can reduce to
+    ///    E\
+    /// * => B => D
+    fn reduce_graph(&mut self) {
+        let forbidden: HashSet<Name> = vec!["svr".into(), "fft".into(), "dac".into(), "out".into()]
+            .into_iter()
+            .collect();
+        // retain devices that leads to only one node
+        let keys: Vec<_> = self.devices.keys().copied().collect();
+        for name in keys {
+            // if device was not reduced
+            if self.devices.get(&name).is_some() && self.devices[&name].len() == 1 {
+                // only output
+                let next = self.devices[&name][0];
+                eprintln!("{name} {next}");
+                // do not remove any important nodes
+                if !forbidden.contains(&next) {
+                    // find devices in graph which point to this one and replace
+
+                    // move next devices outputs to this one
+                    let outs = self.devices.remove(&next).unwrap();
+                    self.devices.insert(name, outs);
+                }
+            }
+        }
+    }
+
     /// count all paths leading from A to B
-    fn count_paths(&self, a: &Name, b: &Name) -> usize {
+    fn count_paths(&mut self, a: &Name, b: &Name) -> usize {
         // starting search at A
         let mut open = vec![*a];
 
         let mut npaths = 0;
+        let mut t = 0;
         // pop next node to visit
         while let Some(nid) = open.pop() {
             // check if we reached B
@@ -68,23 +111,48 @@ impl Factory {
             }
             // visit connect nodes
             for id in self.devices.get(&nid).unwrap() {
-                // we assume no loops in input and continue descending
+                // only descend if node was not visited
                 open.push(*id)
+            }
+            t += 1;
+            if t % 10000000 == 0 {
+                eprintln!("{}", open.len());
             }
         }
 
+        eprintln!("{a}->{b} n={npaths}");
         npaths
     }
 }
 
 fn puzzle1(input: &str) -> usize {
-    let f = Factory::from_input(input);
+    let mut f = Factory::from_input(input);
     f.count_paths(&"you".into(), &"out".into())
 }
 
 #[allow(unused)]
 fn puzzle2(input: &str) -> usize {
-    todo!()
+    let mut f = Factory::from_input(input);
+
+    eprintln!("before reduce {}", f.devices.len());
+    f.reduce_graph();
+    eprintln!("after reduce {}", f.devices.len());
+
+    // there is two possible to go from svr to out:
+    // - svr,fft,dac,out
+    // - svr,dac,fft,out
+    let mut na = 1;
+    na *= f.count_paths(&"svr".into(), &"fft".into());
+    na *= f.count_paths(&"fft".into(), &"dac".into());
+    na *= f.count_paths(&"dac".into(), &"out".into());
+
+    let mut nb = 1;
+    nb *= f.count_paths(&"svr".into(), &"dac".into());
+    nb *= f.count_paths(&"dac".into(), &"fft".into());
+    nb *= f.count_paths(&"fft".into(), &"out".into());
+
+    eprintln!("pz2 {na} {nb}");
+    na + nb
 }
 
 #[cfg(test)]
@@ -108,6 +176,24 @@ iii: out
             ";
 
         assert_eq!(puzzle1(input), 5);
+    }
+
+    #[test]
+    fn example2() {
+        let input = "svr: aaa bbb
+aaa: fft
+fft: ccc
+bbb: tty
+tty: ccc
+ccc: ddd eee
+ddd: hub
+hub: fff
+eee: dac
+dac: fff
+fff: ggg hhh
+ggg: out
+hhh: out";
+        assert_eq!(puzzle2(input), 2);
     }
 
     #[test]
