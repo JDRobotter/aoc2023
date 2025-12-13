@@ -29,38 +29,143 @@ impl Display for Name {
     }
 }
 
+struct Graph {
+    size: usize,
+    m: Vec<bool>,
+}
+
+impl Graph {
+    fn new(size: usize) -> Self {
+        // create an empty connection matrix
+        Self {
+            size,
+            m: vec![false; size * size],
+        }
+    }
+
+    // show connection matrix
+    fn show(&self) {
+        for chunk in self.m.chunks(self.size) {
+            let mut w = String::new();
+            for b in chunk {
+                w.push_str(if *b { "1 " } else { "0 " });
+            }
+            eprintln!("{w}");
+        }
+    }
+
+    // iterate over nodes
+    fn nodes(&self) -> Vec<usize> {
+        (0..self.size).collect()
+    }
+
+    // set matrix value at given coordinates
+    fn set(&mut self, x: usize, y: usize, b: bool) {
+        self.m[x + y * self.size] = b;
+    }
+
+    fn get(&self, x: usize, y: usize) -> bool {
+        self.m[x + y * self.size]
+    }
+
+    // connect node i to node j
+    fn connect(&mut self, i: usize, j: usize) {
+        self.set(i, j, true);
+    }
+
+    // disconnect node i to node j
+    fn disconnect(&mut self, i: usize, j: usize) {
+        self.set(i, j, false);
+    }
+
+    // return nodes which are connected from k
+    fn connected_from(&self, k: usize) -> Vec<usize> {
+        (0..self.size)
+            .filter_map(|j| if self.get(k, j) { Some(j) } else { None })
+            .collect()
+    }
+
+    // return nodes which are connected to k
+    fn connected_to(&self, k: usize) -> Vec<usize> {
+        (0..self.size)
+            .filter_map(|i| if self.get(i, k) { Some(i) } else { None })
+            .collect()
+    }
+
+    // merge node A and B, leaving B disconnected
+    //           Y
+    //           \
+    // * => A --> B => X
+    //
+    fn merge(&mut self, a: usize, b: usize) {
+        // list of nodes connecting from b
+        // disconnect all of them from b
+        // and connect all of them from a
+        for k in &self.connected_from(b) {
+            self.disconnect(b, *k);
+            self.connect(a, *k);
+        }
+        // disconnect nodes connected to b and connect them to a
+        for k in &self.connected_to(b) {
+            // do not disconnect A itself
+            if *k != a {
+                self.disconnect(*k, b);
+                self.connect(*k, a);
+            }
+        }
+    }
+}
+
 struct Factory {
     // list of devices
-    devices: HashMap<Name, Vec<Name>>,
+    devices: Vec<Name>,
+    // connections graph
+    graph: Graph,
 }
 
 impl Factory {
     fn from_input(input: &str) -> Self {
         // create a vec of (name, outputs)
-        let mut devices: Vec<(&str, Vec<&str>)> = input
+        let mut items: Vec<(Name, Vec<Name>)> = input
             .trim()
             .split('\n')
             .map(|line| {
                 let mut items = line.split_whitespace();
                 let name = items.next().unwrap().trim_end_matches(':');
-                (name, items.collect())
+                (name.into(), items.map(|s| s.into()).collect())
             })
             .collect();
 
         // push "out" as last device, connected to nothing
-        devices.push(("out", vec![]));
+        items.push(("out".into(), vec![]));
 
-        let devices = devices
-            .into_iter()
-            .map(|(name, outputs)| {
-                (
-                    name.into(),
-                    outputs.into_iter().map(|name| name.into()).collect(),
-                )
-            })
-            .collect();
+        // store devices
+        let devices: Vec<_> = items.iter().map(|(name, _)| *name).collect();
 
-        Self { devices }
+        let n = devices.len();
+        let mut graph = Graph::new(n);
+        // build graph connections
+        for i in 0..n {
+            // get outputs of node k
+            let (_, nodes) = &items[i];
+            for node in nodes {
+                // find node index in devices
+                let j = devices.iter().position(|n| n == node).unwrap();
+                graph.connect(i, j);
+            }
+        }
+
+        Self { devices, graph }
+    }
+
+    // return index of node in graph from its name
+    fn index(&self, name: &Name) -> usize {
+        self.devices.iter().position(|n| n == name).unwrap()
+    }
+
+    // return name of node in graph from its index
+    fn name(&self, k: usize) -> Name {
+        self.devices[k]
     }
 
     /// A lot of nodes are "direct"
@@ -70,49 +175,54 @@ impl Factory {
     /// can reduce to
     ///    E\
     /// * => B => D
-    fn reduce_graph(&mut self) {
-        let forbidden: HashSet<Name> = vec!["svr".into(), "fft".into(), "dac".into(), "out".into()]
-            .into_iter()
-            .collect();
+    fn reduce_graph(&mut self, forbidden: Vec<usize>) -> usize {
+        let mut merges = 0;
         // retain devices that leads to only one node
-        let keys: Vec<_> = self.devices.keys().copied().collect();
-        for name in keys {
-            // if device was not reduced
-            if self.devices.get(&name).is_some() && self.devices[&name].len() == 1 {
-                // only output
-                let next = self.devices[&name][0];
-                eprintln!("{name} {next}");
-                // do not remove any important nodes
-                if !forbidden.contains(&next) {
-                    // find devices in graph which point to this one and replace
-
-                    // move next devices outputs to this one
-                    let outs = self.devices.remove(&next).unwrap();
-                    self.devices.insert(name, outs);
+        loop {
+            for node in self.graph.nodes() {
+                // do not process any important nodes
+                if forbidden.contains(&node) {
+                    continue;
+                };
+                // check node connections
+                let nexts = self.graph.connected_from(node);
+                if nexts.len() == 1 {
+                    // only output
+                    let next = nexts[0];
+                    // do not merge any important node
+                    if !forbidden.contains(&next) {
+                        // merge both nodes
+                        self.graph.merge(node, next);
+                        merges += 1;
+                        continue;
+                    }
                 }
             }
+            break;
         }
+        merges
     }
 
     /// count all paths leading from A to B
     fn count_paths(&mut self, a: &Name, b: &Name) -> usize {
         // starting search at A
-        let mut open = vec![*a];
+        let mut open = vec![self.index(a)];
+        // stop searching at B
+        let end = self.index(b);
 
         let mut npaths = 0;
         let mut t = 0;
         // pop next node to visit
         while let Some(nid) = open.pop() {
             // check if we reached B
-            if nid == *b {
+            if nid == end {
                 // count this path and do not descend as "out" as no outputs
                 npaths += 1;
                 continue;
             }
-            // visit connect nodes
-            for id in self.devices.get(&nid).unwrap() {
-                // only descend if node was not visited
-                open.push(*id)
+            // visit connected nodes
+            for id in self.graph.connected_from(nid) {
+                open.push(id)
             }
             t += 1;
             if t % 10000000 == 0 {
@@ -127,6 +237,7 @@ impl Factory {
 
 fn puzzle1(input: &str) -> usize {
     let mut f = Factory::from_input(input);
+    f.reduce_graph(vec![f.index(&"you".into()), f.index(&"out".into())]);
     f.count_paths(&"you".into(), &"out".into())
 }
 
@@ -134,9 +245,13 @@ fn puzzle1(input: &str) -> usize {
 fn puzzle2(input: &str) -> usize {
     let mut f = Factory::from_input(input);
 
-    eprintln!("before reduce {}", f.devices.len());
-    f.reduce_graph();
-    eprintln!("after reduce {}", f.devices.len());
+    let mn = f.reduce_graph(vec![
+        f.index(&"svr".into()),
+        f.index(&"fft".into()),
+        f.index(&"dac".into()),
+        f.index(&"out".into()),
+    ]);
+    eprintln!("{} merges / {} nodes", mn, f.graph.size);
 
     // there is two possible to go from svr to out:
     // - svr,fft,dac,out
