@@ -1,13 +1,16 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Display,
     io::Read,
+    ops::ControlFlow,
 };
+
+use utils::graph::{Graph, NamedGraph, write_dot};
 
 fn main() -> Result<(), std::io::Error> {
     let mut input = "".into();
     std::fs::File::open("input")?.read_to_string(&mut input)?;
-    dbg!(puzzle1(&input));
+    //dbg!(puzzle1(&input));
     dbg!(puzzle2(&input));
     Ok(())
 }
@@ -29,111 +32,16 @@ impl Display for Name {
     }
 }
 
-struct Graph {
-    size: usize,
-    m: Vec<u8>,
-}
-
-impl Graph {
-    fn new(size: usize) -> Self {
-        // create an empty connection matrix
-        Self {
-            size,
-            m: vec![0; size * size],
-        }
-    }
-
-    // show connection matrix
-    fn show(&self) {
-        for chunk in self.m.chunks(self.size) {
-            let mut w = String::new();
-            for q in chunk {
-                w.push_str(&format!("{q:02}"));
-            }
-            eprintln!("{w}");
-        }
-    }
-
-    // iterate over nodes
-    fn nodes(&self) -> Vec<usize> {
-        (0..self.size).collect()
-    }
-
-    // set value to matrix at given coordinates
-    fn set(&mut self, x: usize, y: usize, q: u8) {
-        self.m[x + y * self.size] = q;
-    }
-
-    // add value to matrix at given coordinates
-    fn add(&mut self, x: usize, y: usize, dq: i8) {
-        self.m[x + y * self.size].checked_add_signed(dq).unwrap();
-    }
-
-    fn get(&self, x: usize, y: usize) -> u8 {
-        self.m[x + y * self.size]
-    }
-
-    // connect n-times node i to node j
-    fn connect(&mut self, i: usize, j: usize, n: u8) {
-        self.add(i, j, n as i8);
-    }
-
-    // disconnect node i to node j, return number of connections
-    fn disconnect(&mut self, i: usize, j: usize) -> u8 {
-        let n = self.get(i, j);
-        self.set(i, j, 0);
-        n
-    }
-
-    // return nodes which are connected from k
-    fn connected_from(&self, k: usize) -> Vec<(usize, u8)> {
-        (0..self.size)
-            .filter_map(|j| {
-                let q = self.get(k, j);
-                if q > 0 { Some((j, q)) } else { None }
-            })
-            .collect()
-    }
-
-    // return nodes which are connected to k
-    fn connected_to(&self, k: usize) -> Vec<(usize, u8)> {
-        (0..self.size)
-            .filter_map(|i| {
-                let q = self.get(i, k);
-                if q > 0 { Some((i, q)) } else { None }
-            })
-            .collect()
-    }
-
-    // merge node A and B, leaving B disconnected
-    //           Y
-    //           \
-    // * => A --> B => X
-    //
-    fn merge(&mut self, a: usize, b: usize) {
-        // list of nodes connecting from b
-        // disconnect all of them from b
-        // and connect all of them from a
-        for (k, _) in &self.connected_from(b) {
-            let n = self.disconnect(b, *k);
-            self.connect(a, *k, n);
-        }
-        // disconnect nodes connected to b and connect them to a
-        for (k, _) in &self.connected_to(b) {
-            // do not disconnect A itself
-            if *k != a {
-                let n = self.disconnect(*k, b);
-                self.connect(*k, a, n);
-            }
-        }
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(unsafe { std::str::from_utf8_unchecked(&self.0) })?;
+        Ok(())
     }
 }
 
 struct Factory {
-    // list of devices
-    devices: Vec<Name>,
     // connections graph
-    graph: Graph,
+    graph: NamedGraph<Name>,
 }
 
 impl Factory {
@@ -152,97 +60,58 @@ impl Factory {
         // push "out" as last device, connected to nothing
         items.push(("out".into(), vec![]));
 
-        // store devices
-        let devices: Vec<_> = items.iter().map(|(name, _)| *name).collect();
-
-        let n = devices.len();
-        let mut graph = Graph::new(n);
+        let mut graph = NamedGraph::new(items.len() + 1);
         // build graph connections
-        for i in 0..n {
+        for (name, nodes) in items {
             // get outputs of node k
-            let (_, nodes) = &items[i];
             for node in nodes {
                 // find node index in devices
-                let j = devices.iter().position(|n| n == node).unwrap();
-                graph.connect(i, j);
+                graph.connect(&name, &node, 1);
             }
         }
 
-        Self { devices, graph }
+        Self { graph }
     }
 
-    // return index of node in graph from its name
-    fn index(&self, name: &Name) -> usize {
-        self.devices.iter().position(|n| n == name).unwrap()
+    fn reduce_graph(&mut self, forbidden: &[&Name]) {
+        self.graph.reduce(forbidden)
     }
 
-    // return name of node in graph from its index
-    fn name(&self, k: usize) -> Name {
-        self.devices[k]
-    }
-
-    /// A lot of nodes are "direct"
-    /// which they goes only to one node and can be removed
-    ///          E\
-    /// * => B --> C => D
-    /// can reduce to
-    ///    E\
-    /// * => B => D
-    fn reduce_graph(&mut self, forbidden: Vec<usize>) -> usize {
-        let mut merges = 0;
-        // retain devices that leads to only one node
-        loop {
-            for node in self.graph.nodes() {
-                // do not process any important nodes
-                if forbidden.contains(&node) {
-                    continue;
-                };
-                // check node connections
-                let nexts = self.graph.connected_from(node);
-                if nexts.len() == 1 {
-                    // only output
-                    let next = nexts[0];
-                    // do not merge any important node
-                    if !forbidden.contains(&next) {
-                        // merge both nodes
-                        self.graph.merge(node, next);
-                        merges += 1;
-                        continue;
-                    }
-                }
-            }
-            break;
+    /// find one path leading from A to B, searching in reverse
+    fn count_paths_recursive(
+        &self,
+        visited: &mut HashMap<Name, usize>,
+        a: &Name,
+        b: &Name,
+    ) -> usize {
+        // if we reached target recurse back
+        if a == b {
+            return 1;
         }
-        merges
+
+        // count paths found from this node to end
+        let mut found = 0;
+        // descend into all nodes connected to B
+        for (prev, _) in self.graph.connected_to(b) {
+            // if next node was already visited add number of paths to start from this node
+            if let Some(q) = visited.get(prev) {
+                found += q;
+            } else {
+                // descend into node, increment found nodes
+                found += self.count_paths_recursive(visited, a, prev);
+            }
+        }
+
+        // mark number of found paths to end on this node
+        visited.insert(*b, found);
+
+        // return number of paths found from this node to A
+        return found;
     }
 
     /// count all paths leading from A to B
     fn count_paths(&mut self, a: &Name, b: &Name) -> usize {
-        // starting search at A
-        let mut open = vec![self.index(a)];
-        // stop searching at B
-        let end = self.index(b);
-
-        let mut npaths = 0;
-        let mut t = 0;
-        // pop next node to visit
-        while let Some(nid) = open.pop() {
-            // check if we reached B
-            if nid == end {
-                // count this path and do not descend as "out" as no outputs
-                npaths += 1;
-                continue;
-            }
-            // visit connected nodes
-            for id in self.graph.connected_from(nid) {
-                open.push(id)
-            }
-            t += 1;
-            if t % 10000000 == 0 {
-                eprintln!("{}", open.len());
-            }
-        }
-
+        let npaths = self.count_paths_recursive(&mut HashMap::new(), a, b);
         eprintln!("{a}->{b} n={npaths}");
         npaths
     }
@@ -250,21 +119,16 @@ impl Factory {
 
 fn puzzle1(input: &str) -> usize {
     let mut f = Factory::from_input(input);
-    f.reduce_graph(vec![f.index(&"you".into()), f.index(&"out".into())]);
+    f.reduce_graph(&[&"you".into(), &"out".into()]);
     f.count_paths(&"you".into(), &"out".into())
 }
 
 #[allow(unused)]
 fn puzzle2(input: &str) -> usize {
     let mut f = Factory::from_input(input);
+    //let mn = f.reduce_graph(&[&"svr".into(), &"fft".into(), &"dac".into(), &"out".into()]);
 
-    let mn = f.reduce_graph(vec![
-        f.index(&"svr".into()),
-        f.index(&"fft".into()),
-        f.index(&"dac".into()),
-        f.index(&"out".into()),
-    ]);
-    eprintln!("{} merges / {} nodes", mn, f.graph.size);
+    write_dot(&f.graph, &mut std::fs::File::create("puzzle2.dot").unwrap());
 
     // there is two possible to go from svr to out:
     // - svr,fft,dac,out
